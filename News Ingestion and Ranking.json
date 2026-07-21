@@ -1,0 +1,624 @@
+{
+  "name": "News Ingestion and Ranking",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                5
+              ],
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -1584,
+        -32
+      ],
+      "id": "9d3ba5ee-0dba-44ab-bf41-b65e8807dc1b",
+      "name": "Weekly Schedule"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = $now;\nreturn [{json:{batch_id:`batch-${now.toFormat('yyyyMMdd-HHmmss')}`, lookback_days:7, minimum_score:70, created_at:now.toISO(), status:'COLLECTING'}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1376,
+        -32
+      ],
+      "id": "2c799e48-b833-467d-95ec-288e4352d6bb",
+      "name": "Create Batch Context"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO newsletter_batches (batch_id,status,created_at) VALUES ('{{$json.batch_id}}','COLLECTING',NOW()) ON CONFLICT (batch_id) DO NOTHING; SELECT '{{$json.batch_id}}' AS batch_id, {{$json.lookback_days}}::int AS lookback_days, {{$json.minimum_score}}::int AS minimum_score;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -1152,
+        -32
+      ],
+      "id": "a6ca647a-cf6c-4b00-81f5-05fd712ff0d8",
+      "name": "Create Batch Record",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT source_id, source_name, feed_url, category, credibility_score, target_geography, lookback_days, max_candidates FROM news_sources WHERE active = TRUE ORDER BY source_name;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -928,
+        -32
+      ],
+      "id": "24ddb3a1-ef48-4880-9784-630d8a2a9e79",
+      "name": "Load Active Sources",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const batch = $('Create Batch Context').first().json; return items.map(i=>({json:{...i.json,...batch}}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -704,
+        -32
+      ],
+      "id": "a50af57c-5d08-482b-827a-ec274e2b1acf",
+      "name": "Attach Batch ID"
+    },
+    {
+      "parameters": {
+        "batchSize": 3,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -496,
+        -32
+      ],
+      "id": "d667cc98-fd81-49ca-b002-468921362f66",
+      "name": "Loop Sources"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.feed_url }}",
+        "options": {
+          "ignoreSSL": true
+        }
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -272,
+        -112
+      ],
+      "id": "4b1d78eb-3d9e-4d84-8f61-a665c5707001",
+      "name": "Read RSS Feed",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Loop Sources').item.json;\nconst cutoff = DateTime.now().minus({days: src.lookback_days || 7});\nconst seen = new Set();\nconst candidates = [];\nfor (const item of items) {\n  const j = item.json;\n  const link = j.link || j.guid || '';\n  const title = (j.title || '').trim();\n  const dateRaw = j.isoDate || j.pubDate || j.date || '';\n  const published = dateRaw ? DateTime.fromJSDate(new Date(dateRaw)) : null;\n  if (!title || !link) continue;\n  if (published && published.isValid && published < cutoff) continue;\n  const key = link.toLowerCase().replace(/\\?.*$/, '');\n  if (seen.has(key)) continue;\n  seen.add(key);\n  candidates.push({title,link,description:j.contentSnippet || j.content || j.description || '',published_at: published && published.isValid ? published.toISO() : null,author:j.creator || j.author || null});\n}\ncandidates.sort((a,b)=>(b.published_at||'').localeCompare(a.published_at||''));\nreturn [{json:{...src,candidates:candidates.slice(0, src.max_candidates || 10)}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -32,
+        -112
+      ],
+      "id": "345ae793-f0c1-4a7a-b0ad-fc827fb65360",
+      "name": "Prepare Candidates"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.candidates.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        192,
+        -112
+      ],
+      "id": "fc853fb0-e606-4fba-9f3a-325cc9f39d60",
+      "name": "Has Candidates"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a rigorous news-ranking system. Rank the candidate articles supplied below for the category \"{{ $json.category }}\".\n\nSOURCE METADATA\nSource name: {{ $json.source_name }}\nConfigured source credibility score: {{ $json.credibility_score }}/10\nTarget geography: {{ $json.target_geography }}\nCollection batch ID: {{ $json.batch_id }}\n\nCANDIDATE ARTICLES\n{{ JSON.stringify($json.candidates) }}\n\nScore every candidate using this fixed 100-point rubric:\n1. Public impact: 0-20\n2. Economic or industry impact: 0-20\n3. National or regional significance: 0-15\n4. Urgency: 0-15\n5. Recency: 0-10\n6. Source credibility: use the configured score above, 0-10\n7. Long-term consequences: 0-10\n\nApply these quality penalties after the 100-point score:\n- Missing or invalid publication date: -5\n- No named evidence, official statement, data, or attributable source: -10\n- Opinion/commentary presented as hard news: -10\n- Headline appears inconsistent with description: -15\n- Duplicate or near-duplicate of another candidate: -20\n- Older than the configured lookback window: reject it completely\n\nRules:\n- Do not reward dramatic language, sensationalism, or clickbait.\n- Do not invent facts.\n- Explain each component score briefly and concretely.\n- Compute finalScore = rawScore - penalties.\n- Rank all accepted candidates by finalScore descending.\n- Tie-break in this order: public impact, economic impact, publication recency, source credibility.\n- Select no more than 3 articles.\n- Only select articles with finalScore >= 70.\n- Articles scoring 50-69 must be marked humanReviewRequired=true but must not be selected automatically.\n- Articles below 50 must be rejected.\n\nReturn only structured data matching the connected output parser.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        432,
+        -192
+      ],
+      "id": "9245266f-a345-4b95-bd4e-f0229f846c30",
+      "name": "Rank Articles"
+    },
+    {
+      "parameters": {
+        "options": {
+          "maxTokens": 4000,
+          "temperature": 0.1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        352,
+        48
+      ],
+      "id": "aa1c2a40-ee00-47a9-a2e5-c0937663204a",
+      "name": "Ranking Model",
+      "credentials": {
+        "openRouterApi": {
+          "id": "1ancTXs0pjFFp15K",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "mistral-medium",
+        "options": {
+          "maxTokens": 4000,
+          "temperature": 0.1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatMistralCloud",
+      "typeVersion": 1,
+      "position": [
+        512,
+        48
+      ],
+      "id": "2d053827-7665-4451-afaa-84afff9d7fea",
+      "name": "Ranking Fallback",
+      "credentials": {
+        "mistralCloudApi": {
+          "id": "KBuQcQdeWXV7t54N",
+          "name": "Mistral Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\"sourceName\": \"Example\", \"category\": \"Technology\", \"rankedCandidates\": [{\"headline\": \"Example\", \"url\": \"https://example.com\", \"publishedAt\": \"2026-07-21T08:00:00+03:00\", \"summary\": \"Factual concise summary\", \"scores\": {\"publicImpact\": 18, \"economicImpact\": 17, \"geographicSignificance\": 14, \"urgency\": 12, \"recency\": 10, \"sourceCredibility\": 9, \"longTermConsequences\": 8}, \"rawScore\": 88, \"penalties\": 0, \"finalScore\": 88, \"selectionReason\": \"National impact\", \"humanReviewRequired\": false, \"selected\": true}]}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        672,
+        48
+      ],
+      "id": "df238592-4a8d-4654-84f4-1ecbe6c8a61d",
+      "name": "Ranking Parser"
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Prepare Candidates').item.json;\nconst ranked = $json.output?.rankedCandidates || [];\nreturn ranked.map(a=>({json:{batch_id:src.batch_id,source_id:src.source_id,source_name:src.source_name,category:src.category,target_geography:src.target_geography,headline:a.headline,url:a.url,published_at:a.publishedAt,summary:a.summary,scores:a.scores,raw_score:a.rawScore,penalties:a.penalties,final_score:a.finalScore,selection_reason:a.selectionReason,human_review_required:!!a.humanReviewRequired,selected:!!a.selected,status:a.selected?'SELECTED':(a.humanReviewRequired?'REVIEW':'REJECTED')}}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -192
+      ],
+      "id": "7a3c77c1-727d-4ee1-aefe-79b9278c80ed",
+      "name": "Expand Ranked Articles"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO articles\n(article_id,batch_id,source_id,source_name,category,headline,url,published_at,summary,raw_score,penalties,final_score,selection_reason,human_review_required,selected,status,created_at)\nVALUES\n(encode(digest(lower(regexp_replace('{{$json.url}}','\\\\?.*$','')),'sha256'),'hex'),'{{$json.batch_id}}','{{$json.source_id}}','{{$json.source_name}}','{{$json.category}}','{{$json.headline.replace(/'/g,\"''\")}}','{{$json.url}}',NULLIF('{{$json.published_at}}','')::timestamptz,'{{$json.summary.replace(/'/g,\"''\")}}',{{$json.raw_score || 0}},{{$json.penalties || 0}},{{$json.final_score || 0}},'{{$json.selection_reason.replace(/'/g,\"''\")}}',{{$json.human_review_required}},{{$json.selected}},'{{$json.status}}',NOW())\nON CONFLICT (article_id) DO UPDATE SET final_score=EXCLUDED.final_score, summary=EXCLUDED.summary, batch_id=EXCLUDED.batch_id, updated_at=NOW();",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        960,
+        -192
+      ],
+      "id": "f2b03ba7-5193-45bf-8e37-08faf1bf8773",
+      "name": "Store Ranked Articles",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO source_failures(batch_id,source_id,error_message,created_at) VALUES ('{{$('Loop Sources').item.json.batch_id}}','{{$('Loop Sources').item.json.source_id}}','{{$json.error?.message || $json.message || 'RSS fetch failed'}}',NOW());",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        16,
+        192
+      ],
+      "id": "5e69b66c-f87f-4303-9a6b-e432a4c311af",
+      "name": "Source Failure Log",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE newsletter_batches SET status='READY', collection_completed_at=NOW(), selected_article_count=(SELECT COUNT(*) FROM articles WHERE batch_id='{{$('Create Batch Context').first().json.batch_id}}' AND selected=TRUE) WHERE batch_id='{{$('Create Batch Context').first().json.batch_id}}'; SELECT '{{$('Create Batch Context').first().json.batch_id}}' AS batch_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -272,
+        400
+      ],
+      "id": "3fe4e7d9-a35c-4ff3-9aa3-07665f5dbb6b",
+      "name": "Finalize Batch",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "mwtEbRoWIMzjC9L5",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/mwtEbRoWIMzjC9L5"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "batch_id": "={{ $json.batch_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "batch_id",
+              "displayName": "batch_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        80,
+        416
+      ],
+      "id": "d7885bec-f1e5-4ab8-b78e-c6467739181f",
+      "name": "Run Newsletter Workflow"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "4ec362df-7acf-45e1-a392-4c19eb7dfe19",
+              "name": "batch_id",
+              "value": "={{ $('Create Batch Context').first().json.batch_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -112,
+        496
+      ],
+      "id": "58c162ae-16a0-46ce-85e9-b9bc4836048e",
+      "name": "Prepare Newsletter Input",
+      "executeOnce": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Weekly Schedule": {
+      "main": [
+        [
+          {
+            "node": "Create Batch Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Batch Context": {
+      "main": [
+        [
+          {
+            "node": "Create Batch Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Batch Record": {
+      "main": [
+        [
+          {
+            "node": "Load Active Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Active Sources": {
+      "main": [
+        [
+          {
+            "node": "Attach Batch ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Batch ID": {
+      "main": [
+        [
+          {
+            "node": "Loop Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Sources": {
+      "main": [
+        [
+          {
+            "node": "Finalize Batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read RSS Feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read RSS Feed": {
+      "main": [
+        [
+          {
+            "node": "Prepare Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Source Failure Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Candidates": {
+      "main": [
+        [
+          {
+            "node": "Has Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Candidates": {
+      "main": [
+        [
+          {
+            "node": "Rank Articles",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ranking Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Rank Articles",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ranking Fallback": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Rank Articles",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Ranking Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Rank Articles",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank Articles": {
+      "main": [
+        [
+          {
+            "node": "Expand Ranked Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand Ranked Articles": {
+      "main": [
+        [
+          {
+            "node": "Store Ranked Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Ranked Articles": {
+      "main": [
+        [
+          {
+            "node": "Loop Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Source Failure Log": {
+      "main": [
+        [
+          {
+            "node": "Loop Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Batch": {
+      "main": [
+        [
+          {
+            "node": "Prepare Newsletter Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Newsletter Input": {
+      "main": [
+        [
+          {
+            "node": "Run Newsletter Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "66e53c98-7799-4bba-9b7d-a76d2ccf5091",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "61f2c53e67bede119b3842ab1cd176f8e591c527c1eb4a0ace9a82c538baa96a"
+  },
+  "nodeGroups": [],
+  "id": "PFgslkrtKdK7EvN3",
+  "tags": []
+}

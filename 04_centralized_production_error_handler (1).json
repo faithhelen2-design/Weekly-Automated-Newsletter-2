@@ -1,0 +1,481 @@
+{
+  "name": "04_centralized_production_error_handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        -32
+      ],
+      "id": "93dc1ad5-a586-4de5-b188-573c08e0f880",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const e=$json.execution||{}; const err=e.error||$json.error||{};\nreturn [{json:{error_id:`err-${e.id||Date.now()}`,workflow_id:$json.workflow?.id||null,workflow_name:$json.workflow?.name||'Unknown',execution_id:e.id||null,failed_node:e.lastNodeExecuted||null,error_message:err.message||String(err),error_stack:err.stack||null,execution_url:e.url||null,occurred_at:$now.toISO(),raw_error:$json}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -896,
+        -32
+      ],
+      "id": "3a9394a1-d2b2-49fe-8698-d5add9d16e35",
+      "name": "Normalize Error Context"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO incidents(error_id,workflow_id,workflow_name,execution_id,failed_node,error_message,error_stack,execution_url,status,occurred_at,raw_error) VALUES ('{{$json.error_id}}','{{$json.workflow_id}}','{{$json.workflow_name}}','{{$json.execution_id}}','{{$json.failed_node}}','{{$json.error_message.replace(/'/g,)}}','{{$json.error_stack?.replace(/'/g,) || ''}}','{{$json.execution_url}}','NEW','{{$json.occurred_at}}'::timestamptz,'{{JSON.stringify($json.raw_error).replace(/'/g,)}}'::jsonb) ON CONFLICT (error_id) DO NOTHING; SELECT * FROM incidents WHERE error_id='{{$json.error_id}}';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -672,
+        -32
+      ],
+      "id": "8a4db5cd-5a47-444b-9ba1-d389a79a0c07",
+      "name": "Store Raw Incident",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an expert n8n production incident analyst.\nAnalyze this failure context:\n{{ JSON.stringify($json) }}\n\nReturn a concise, actionable diagnosis with:\n- errorSummary\n- rootCause\n- recommendedSolution (ordered steps)\n- priority: Critical, High, Medium, or Low\n- priorityReason\n- prevention\n- confidence: High, Medium, or Low\n- retryable: true or false\n- suggestedOwner\n\nDo not invent missing technical evidence. State assumptions explicitly. Return only structured data matching the connected parser.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -432,
+        -32
+      ],
+      "id": "f179f7ae-967b-4538-a2ff-cab7ce534a01",
+      "name": "Diagnose Incident"
+    },
+    {
+      "parameters": {
+        "options": {
+          "maxTokens": 2500,
+          "temperature": 0.1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        -512,
+        192
+      ],
+      "id": "6a6ed044-9468-4784-a684-2a7911b22fdd",
+      "name": "Incident Model",
+      "credentials": {
+        "openRouterApi": {
+          "id": "1ancTXs0pjFFp15K",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "mistral-medium",
+        "options": {
+          "maxTokens": 2500,
+          "temperature": 0.1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatMistralCloud",
+      "typeVersion": 1,
+      "position": [
+        -352,
+        192
+      ],
+      "id": "f153fb0d-385f-4c72-9509-6555d5a2a583",
+      "name": "Incident Fallback",
+      "credentials": {
+        "mistralCloudApi": {
+          "id": "KBuQcQdeWXV7t54N",
+          "name": "Mistral Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\"errorSummary\": \"Authentication failed\", \"rootCause\": \"Expired credential\", \"recommendedSolution\": [\"Reconnect credential\", \"Retest node\"], \"priority\": \"High\", \"priorityReason\": \"Workflow cannot continue\", \"prevention\": \"Credential expiry monitoring\", \"confidence\": \"High\", \"retryable\": false, \"suggestedOwner\": \"Automation engineer\"}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        -192,
+        192
+      ],
+      "id": "3b31fe31-13d6-4d9e-be04-32136dd925ff",
+      "name": "Incident Parser"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incidents SET error_summary='{{$json.output.errorSummary.replace(/'/g,)}}',root_cause='{{$json.output.rootCause.replace(/'/g,)}}',recommended_solution='{{JSON.stringify($json.output.recommendedSolution).replace(/'/g,)}}'::jsonb,priority='{{$json.output.priority}}',priority_reason='{{$json.output.priorityReason.replace(/'/g,)}}',prevention='{{$json.output.prevention.replace(/'/g,)}}',confidence='{{$json.output.confidence}}',retryable={{$json.output.retryable}},suggested_owner='{{$json.output.suggestedOwner.replace(/'/g,)}}',status='DIAGNOSED',updated_at=NOW() WHERE error_id='{{$('Normalize Error Context').item.json.error_id}}'; SELECT * FROM incidents WHERE error_id='{{$('Normalize Error Context').item.json.error_id}}';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -160,
+        -32
+      ],
+      "id": "a5a1f400-4bb2-4c1f-b4fd-839bdcd7de9c",
+      "name": "Update Incident Diagnosis",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.priority }}",
+                    "rightValue": "Critical",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.priority }}",
+                    "rightValue": "High",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.priority }}",
+                    "rightValue": "Medium",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        112,
+        -32
+      ],
+      "id": "9f5a8d01-a6be-4900-b01a-6e460e002c4f",
+      "name": "Route Priority"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.INCIDENT_ALERT_EMAIL }}",
+        "subject": "=CRITICAL n8n incident: {{ $json.workflow_name }}",
+        "message": "=Workflow: {{ $json.workflow_name }}\nFailed node: {{ $json.failed_node }}\nError: {{ $json.error_message }}\nRoot cause: {{ $json.root_cause }}\nRecommended solution: {{ JSON.stringify($json.recommended_solution) }}\nExecution: {{ $json.execution_url }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        384,
+        -208
+      ],
+      "id": "3c3948e0-5ec2-4754-b0d6-798c16bd993a",
+      "name": "Immediate Critical Alert",
+      "webhookId": "40438028-cf3e-4825-aa6b-91f4b59e8849",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "zonXFaqmv9hxA4iW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.INCIDENT_ALERT_EMAIL }}",
+        "subject": "=High-priority n8n incident: {{ $json.workflow_name }}",
+        "message": "=Workflow: {{ $json.workflow_name }}\nFailed node: {{ $json.failed_node }}\nError: {{ $json.error_message }}\nRoot cause: {{ $json.root_cause }}\nRecommended solution: {{ JSON.stringify($json.recommended_solution) }}\nExecution: {{ $json.execution_url }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        384,
+        -96
+      ],
+      "id": "4b7e494a-642e-4030-a4c0-eefd30dcf4c9",
+      "name": "High Priority Alert",
+      "webhookId": "f3cbb3a8-6bb1-4e61-8cbd-4e3e96c81792",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "zonXFaqmv9hxA4iW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.INCIDENT_ALERT_EMAIL }}",
+        "subject": "=n8n incident: {{ $json.workflow_name }}",
+        "message": "=Error: {{ $json.error_message }}\nDiagnosis: {{ $json.root_cause }}\nSuggested fix: {{ JSON.stringify($json.recommended_solution) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        384,
+        32
+      ],
+      "id": "6567945d-b780-4292-8b12-3e741519dad6",
+      "name": "Medium Priority Alert",
+      "webhookId": "141c5cb5-ed81-417f-8bd1-0c8ffffa4fca",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "zonXFaqmv9hxA4iW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE incidents SET status='ALERTED',alerted_at=NOW() WHERE error_id='{{$json.error_id}}';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        656,
+        -96
+      ],
+      "id": "47fc9dd4-54e0-4d93-9f1e-9d212310a4ba",
+      "name": "Mark Alerted",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Error Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Error Context": {
+      "main": [
+        [
+          {
+            "node": "Store Raw Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Raw Incident": {
+      "main": [
+        [
+          {
+            "node": "Diagnose Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Incident Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Diagnose Incident",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Incident Fallback": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Diagnose Incident",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Incident Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Diagnose Incident",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Diagnose Incident": {
+      "main": [
+        [
+          {
+            "node": "Update Incident Diagnosis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Incident Diagnosis": {
+      "main": [
+        [
+          {
+            "node": "Route Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Priority": {
+      "main": [
+        [
+          {
+            "node": "Immediate Critical Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "High Priority Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Medium Priority Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Immediate Critical Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Alerted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High Priority Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Alerted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Medium Priority Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Alerted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "bdda2d2e-8e8a-4b1c-b114-06c3c71bcdac",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "61f2c53e67bede119b3842ab1cd176f8e591c527c1eb4a0ace9a82c538baa96a"
+  },
+  "nodeGroups": [],
+  "id": "TFbjPk6AhRQjubEM",
+  "tags": []
+}

@@ -1,0 +1,278 @@
+{
+  "name": "03_subscriber_delivery_and_logging",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "batch_id"
+            },
+            {
+              "name": "subject"
+            },
+            {
+              "name": "newsletter_html"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -640,
+        -96
+      ],
+      "id": "7da4d924-3c60-4f64-bb78-6139de12bbca",
+      "name": "Execute Workflow Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT subscriber_id,email,display_name FROM subscribers WHERE active=TRUE AND frequency='Weekly' ORDER BY subscriber_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -432,
+        -96
+      ],
+      "id": "dd767f7d-e1f4-4796-a16e-ba46e22353c5",
+      "name": "Load Active Subscribers",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input=$('Execute Workflow Trigger').first().json; return items.map(i=>({json:{...i.json,...input}}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        -96
+      ],
+      "id": "c2fc235e-c325-469e-8127-cabd0f471669",
+      "name": "Attach Newsletter"
+    },
+    {
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        16,
+        -96
+      ],
+      "id": "3916a40d-6ef3-49c3-872b-c4c26829827b",
+      "name": "Loop Subscribers"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.newsletter_html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        256,
+        -176
+      ],
+      "id": "ce9710ad-7b9c-421a-b606-c1ff208c8aa2",
+      "name": "Send Individual Newsletter",
+      "webhookId": "c56826ee-74b7-4d9d-bd05-88e42f73b3ef",
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "zonXFaqmv9hxA4iW",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.delivery_log\n(\n  batch_id,\n  subscriber_id,\n  email,\n  status,\n  sent_at,\n  error_message\n)\nVALUES\n(\n  $1,\n  $2,\n  $3,\n  'SENT',\n  NOW(),\n  NULL\n)\nON CONFLICT (batch_id, subscriber_id)\nDO UPDATE SET\n  email = EXCLUDED.email,\n  status = 'SENT',\n  sent_at = NOW(),\n  error_message = NULL\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ $('Attach Newsletter').first().json.batch_id }},{{ $('Attach Newsletter').first().json.subscriber_id }},{{ $('Attach Newsletter').first().json.email }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        -208
+      ],
+      "id": "8dc5267c-53d9-4839-aee2-bd7df820c477",
+      "name": "Log Successful Delivery",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.delivery_log\n(\n    batch_id,\n    subscriber_id,\n    email,\n    status,\n    sent_at,\n    error_message\n)\nVALUES\n(\n    $1,\n    $2,\n    $3,\n    'SENT',\n    NOW(),\n    NULL\n)\nON CONFLICT (batch_id, subscriber_id)\nDO UPDATE SET\n    email = EXCLUDED.email,\n    status = 'SENT',\n    sent_at = NOW(),\n    error_message = NULL\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ $('Attach Newsletter').first().json.batch_id }},{{ $('Attach Newsletter').first().json.subscriber_id }},{{ $('Attach Newsletter').first().json.email }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        16
+      ],
+      "id": "ec2617a0-4ab5-461f-9856-4b52b70ff0f3",
+      "name": "Log Failed Delivery",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE newsletter_batches SET status='SENT', sent_at=NOW(), delivered_count=(SELECT COUNT(*) FROM delivery_log WHERE batch_id='{{$('Execute Workflow Trigger').first().json.batch_id}}' AND status='SENT'), failed_delivery_count=(SELECT COUNT(*) FROM delivery_log WHERE batch_id='{{$('Execute Workflow Trigger').first().json.batch_id}}' AND status='FAILED') WHERE batch_id='{{$('Execute Workflow Trigger').first().json.batch_id}}';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        224
+      ],
+      "id": "831ad6c6-151e-4f8e-bb10-5ca1105d5643",
+      "name": "Finalize Delivery Batch",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Active Subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Active Subscribers": {
+      "main": [
+        [
+          {
+            "node": "Attach Newsletter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Newsletter": {
+      "main": [
+        [
+          {
+            "node": "Loop Subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Subscribers": {
+      "main": [
+        [
+          {
+            "node": "Finalize Delivery Batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Individual Newsletter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Individual Newsletter": {
+      "main": [
+        [
+          {
+            "node": "Log Successful Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Failed Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Successful Delivery": {
+      "main": [
+        [
+          {
+            "node": "Loop Subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Delivery": {
+      "main": [
+        [
+          {
+            "node": "Loop Subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "e28af0f0-bb30-49bb-aa99-7db2d64daf03",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "61f2c53e67bede119b3842ab1cd176f8e591c527c1eb4a0ace9a82c538baa96a"
+  },
+  "nodeGroups": [],
+  "id": "nNz9OqzxzYvSyx16",
+  "tags": []
+}

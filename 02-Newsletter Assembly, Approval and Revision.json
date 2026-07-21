@@ -1,0 +1,596 @@
+{
+  "name": "02-Newsletter Assembly, Approval and Revision.",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "batch_id"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1920,
+        128
+      ],
+      "id": "c51caa33-2aaf-4e47-9eb9-0d5efcded5c5",
+      "name": "Execute Workflow Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  batch_id,\n  category,\n  source_name,\n  headline,\n  summary,\n  url,\n  published_at,\n  final_score,\n  selection_reason\nFROM public.articles\nWHERE batch_id = $1\n  AND selected = TRUE\nORDER BY final_score DESC, published_at DESC;",
+        "options": {
+          "queryReplacement": "=={{ $json.batch_id }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -1696,
+        128
+      ],
+      "id": "a2b189a9-8475-4004-8073-e2ed9d4c28b5",
+      "name": "Load Batch Articles",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const batchId=$('Execute Workflow Trigger').first().json.batch_id; return [{json:{batch_id:batchId,articles:items.map(i=>i.json),revision_number:1,reviewer_feedback:''}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1488,
+        128
+      ],
+      "id": "3df34938-cca3-4e82-b237-3e996ca5e338",
+      "name": "Build Editorial Context"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a senior newsletter editor producing a publishable, factual intelligence brief.\n\nYou are a senior newsletter editor producing a professional, factual intelligence newsletter.\n\nBATCH ID:\n{{ $json.batch_id }}\n\nREVISION NUMBER:\n{{ $json.revision_number }}\n\nREVIEWER FEEDBACK:\n{{ $json.reviewer_feedback || \"None\" }}\n\nARTICLES:\n{{ JSON.stringify($json.articles) }}\n\nYOUR RESPONSIBILITIES\n\n1. Read every article carefully.\n2. Group ONLY genuinely related articles.\n3. Never merge unrelated stories.\n4. Preserve every important factual detail.\n5. Remove duplicated information.\n6. Never invent facts.\n7. Never introduce outside knowledge.\n8. Attribute every story to its original source.\n9. Use a neutral journalistic tone.\n10. Rank topics by their importance score.\n\nEXECUTIVE SUMMARY\n\nWrite an executive summary consisting of 3–5 sentences.\n\nIt should summarize the overall economic, political and technological developments covered in the newsletter.\n\nTOPICS\n\nFor every topic provide:\n\n- category\n- headline\n- sources\n- summary\n- whyItMatters\n- links\n- importanceScore\n\n\nNEWSLETTER TITLE\n\nReturn exactly:\n\nDaily Economic & Political Intelligence Brief\n\nOUTPUT\n\nReturn ONLY the structured JSON required by the Output Parser.\n\nDo not include explanations.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -1248,
+        128
+      ],
+      "id": "ea23f9db-0871-4387-8935-1d5375f7e498",
+      "name": "Generate Newsletter"
+    },
+    {
+      "parameters": {
+        "options": {
+          "maxTokens": 6000,
+          "temperature": 0.2
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        -1328,
+        352
+      ],
+      "id": "43feb196-5aca-4a00-9957-9ed2089c0d25",
+      "name": "Editorial Model",
+      "credentials": {
+        "openRouterApi": {
+          "id": "1ancTXs0pjFFp15K",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {
+          "maxTokens": 6000,
+          "temperature": 0.2
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatMistralCloud",
+      "typeVersion": 1,
+      "position": [
+        -1168,
+        352
+      ],
+      "id": "12c6dcac-3fc4-42f4-88fb-337856b84edd",
+      "name": "Editorial Fallback",
+      "credentials": {
+        "mistralCloudApi": {
+          "id": "KBuQcQdeWXV7t54N",
+          "name": "Mistral Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{ \"newsletterTitle\": \"Weekly Intelligence Brief\", \"executiveSummary\": \"Summary\", \"topics\": [{\"category\": \"Technology\", \"headline\": \"Headline\", \"sources\": [\"TechCabal\"], \"summary\": \"Summary\", \"whyItMatters\": \"Impact\", \"links\": [\"https://example.com\"], \"importanceScore\": 88}]}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        -1008,
+        352
+      ],
+      "id": "bf32eeee-9f79-406b-af96-3d5a13811113",
+      "name": "Newsletter Parser"
+    },
+    {
+      "parameters": {
+        "jsCode": "const n = $json.output ?? {};\n\nconst esc = (value) =>\n  String(value ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&#39;');\n\nconst articles = Array.isArray($json.articles) ? $json.articles : [];\nconst topicsList = Array.isArray(n.topics) ? n.topics : [];\n\nconst totalWords = [\n  n.executiveSummary,\n  ...topicsList.flatMap((topic) => [\n    topic.headline,\n    topic.summary,\n    topic.whyItMatters,\n  ]),\n]\n  .filter(Boolean)\n  .join(' ')\n  .trim()\n  .split(/\\s+/)\n  .filter(Boolean).length;\n\nconst readingTime = Math.max(1, Math.ceil(totalWords / 200));\n\nconst sourceNames = [\n  ...new Set(\n    topicsList\n      .flatMap((topic) =>\n        Array.isArray(topic.sources) ? topic.sources : []\n      )\n      .filter(Boolean)\n      .map((source) => String(source).trim())\n      .filter(Boolean)\n  ),\n];\n\nconst articleCount = articles.length || topicsList.length;\n\nconst categoryNames = [\n  ...new Set(\n    topicsList\n      .map((topic) => topic.category)\n      .filter(Boolean)\n      .map((category) => String(category).trim())\n      .filter(Boolean)\n  ),\n];\n\nconst categoriesText =\n  categoryNames.length > 0\n    ? categoryNames.join(', ')\n    : 'the selected news categories';\n\nconst sourcesText =\n  sourceNames.length > 0\n    ? sourceNames.join(', ')\n    : 'trusted news sources';\n\nconst greetingName =\n  String($json.display_name ?? '').trim() ||\n  String($json.subscriber_name ?? '').trim() ||\n  '';\n\nconst greeting = greetingName\n  ? `Hello ${esc(greetingName)},`\n  : 'Hello,';\n\nconst topics = topicsList\n  .map((topic) => {\n    const sources = Array.isArray(topic.sources)\n      ? topic.sources\n          .filter((source) => source !== null && source !== undefined)\n          .map(esc)\n          .join(', ')\n      : '';\n\n    const links = Array.isArray(topic.links)\n      ? topic.links\n          .filter(\n            (url) =>\n              typeof url === 'string' &&\n              url.trim() !== ''\n          )\n          .map(\n            (url) =>\n              `<a href=\"${esc(url)}\"\n                  style=\"\n                    color:#2563eb;\n                    text-decoration:none;\n                    font-weight:600;\n                  \">\n                Read original article\n              </a>`\n          )\n          .join(' | ')\n      : '';\n\n    const sourceLine = [sources, links]\n      .filter((value) => value && value.trim() !== '')\n      .join(' · ');\n\n    return `\n      <article style=\"\n        background:#ffffff;\n        border:1px solid #e5e7eb;\n        border-radius:12px;\n        padding:24px;\n        margin:0 0 20px;\n        font-family:Arial,Helvetica,sans-serif;\n        color:#111827;\n      \">\n        <div style=\"\n          font-size:12px;\n          text-transform:uppercase;\n          letter-spacing:.08em;\n          color:#2563eb;\n          font-weight:700;\n          margin-bottom:8px;\n        \">\n          ${esc(topic.category)}\n        </div>\n\n        <h2 style=\"\n          font-size:22px;\n          line-height:1.3;\n          margin:0 0 12px;\n          color:#111827;\n        \">\n          ${esc(topic.headline)}\n        </h2>\n\n        <p style=\"\n          font-size:16px;\n          line-height:1.7;\n          margin:0 0 14px;\n          color:#1f2937;\n        \">\n          ${esc(topic.summary)}\n        </p>\n\n        <p style=\"\n          font-size:16px;\n          line-height:1.7;\n          margin:0 0 14px;\n          color:#1f2937;\n        \">\n          <strong>Why it matters:</strong>\n          ${esc(topic.whyItMatters)}\n        </p>\n\n        ${\n          sourceLine\n            ? `\n              <p style=\"\n                font-size:13px;\n                line-height:1.5;\n                color:#4b5563;\n                margin:0;\n              \">\n                <strong>Sources:</strong> ${sourceLine}\n              </p>\n            `\n            : ''\n        }\n      </article>\n    `;\n  })\n  .join('');\n\nconst newsletterTitle =\n  String(n.newsletterTitle ?? '').trim() ||\n  'Daily Economic & Political Intelligence Brief';\n\nconst subject =\n  `Kenya Intelligence Brief | ${new Date().toLocaleDateString(\n    'en-GB',\n    {\n      day: '2-digit',\n      month: 'short',\n      year: 'numeric',\n    }\n  )}`;\n\nconst html = `\n<!doctype html>\n<html>\n  <head>\n    <meta charset=\"UTF-8\">\n    <meta\n      name=\"viewport\"\n      content=\"width=device-width, initial-scale=1.0\"\n    >\n    <title>${esc(newsletterTitle)}</title>\n  </head>\n\n  <body style=\"\n    margin:0;\n    padding:0;\n    background:#f3f4f6;\n  \">\n    <div style=\"\n      max-width:760px;\n      margin:0 auto;\n      padding:32px 16px;\n    \">\n      <header style=\"\n        background:#111827;\n        color:#ffffff;\n        padding:32px;\n        border-radius:14px;\n        margin-bottom:20px;\n        font-family:Arial,Helvetica,sans-serif;\n      \">\n        <p style=\"\n          margin:0 0 14px;\n          font-size:17px;\n          line-height:1.6;\n          color:#ffffff;\n        \">\n          ${greeting}\n        </p>\n\n        <p style=\"\n          margin:0 0 22px;\n          font-size:16px;\n          line-height:1.7;\n          color:#d1d5db;\n        \">\n          Welcome to your intelligence brief. We reviewed\n          ${esc(articleCount)} candidate\n          ${articleCount === 1 ? 'story' : 'stories'} across\n          ${esc(categoriesText)} and selected the most relevant\n          developments from ${esc(sourcesText)}.\n        </p>\n\n        <h1 style=\"\n          margin:0 0 14px;\n          font-size:32px;\n          line-height:1.2;\n          font-family:Arial,Helvetica,sans-serif;\n          color:#ffffff;\n        \">\n          ${esc(newsletterTitle)}\n        </h1>\n\n        <p style=\"\n          margin:0 0 18px;\n          font-size:16px;\n          line-height:1.7;\n          font-family:Arial,Helvetica,sans-serif;\n          color:#d1d5db;\n        \">\n          ${esc(n.executiveSummary)}\n        </p>\n\n        <div style=\"\n          display:inline-block;\n          padding:7px 12px;\n          border-radius:999px;\n          background:#1f2937;\n          color:#dbeafe;\n          font-size:13px;\n          font-weight:600;\n        \">\n          Estimated reading time: ${esc(readingTime)} minute${\n            readingTime === 1 ? '' : 's'\n          }\n        </div>\n      </header>\n\n      ${topics}\n\n      <footer style=\"\n        font:12px Arial,Helvetica,sans-serif;\n        line-height:1.6;\n        color:#6b7280;\n        text-align:center;\n        padding:16px 8px;\n      \">\n        This briefing was generated from ranked and attributed\n        source material and reviewed before distribution.\n      </footer>\n    </div>\n  </body>\n</html>\n`;\n\nconst ctx = $('Build Editorial Context').first().json;\n\nreturn [\n  {\n    json: {\n      ...ctx,\n      subject,\n      newsletter_json: n,\n      newsletter_html: html,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        128
+      ],
+      "id": "8db9a359-18f0-43c3-83e5-98cdb2febf4d",
+      "name": "Render Publishable HTML"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO newsletter_versions(batch_id,revision_number,subject,newsletter_json,newsletter_html,status,created_at) VALUES ('{{$json.batch_id}}',{{$json.revision_number}},'{{$json.subject.replace(/'/g,)}}','{{JSON.stringify($json.newsletter_json).replace(/'/g,)}}'::jsonb,'{{$json.newsletter_html.replace(/'/g,)}}','AWAITING_APPROVAL',NOW()) RETURNING *;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -720,
+        128
+      ],
+      "id": "95dad58b-c5e4-41b3-812a-6058ed90b1b2",
+      "name": "Save Draft Version",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "=faithhelen2@gmail.com",
+        "subject": "=Approval required: {{ $('Render Publishable HTML').item.json.subject }}",
+        "message": "={{ $('Render Publishable HTML').item.json.newsletter_html }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -480,
+        128
+      ],
+      "id": "95c21dd2-d7e9-4e5a-82bc-c1ab1f7d2f0f",
+      "name": "Request Editorial Approval",
+      "webhookId": "bd35393c-d556-48cf-be4f-dc370c9facd2",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "zonXFaqmv9hxA4iW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -240,
+        128
+      ],
+      "id": "fa51232c-877a-443c-afac-68c6ca4eadef",
+      "name": "Approved?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE newsletter_batches SET status='APPROVED', approved_at=NOW() WHERE batch_id='{{$('Render Publishable HTML').item.json.batch_id}}'; UPDATE newsletter_versions SET status='APPROVED' WHERE batch_id='{{$('Render Publishable HTML').item.json.batch_id}}' AND revision_number={{$('Render Publishable HTML').item.json.revision_number}}; SELECT '{{$('Render Publishable HTML').item.json.batch_id}}' AS batch_id, '{{$('Render Publishable HTML').item.json.subject.replace(/'/g,)}}' AS subject, '{{$('Render Publishable HTML').item.json.newsletter_html.replace(/'/g,)}}' AS newsletter_html;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        0,
+        0
+      ],
+      "id": "98e461d5-776a-4154-9570-518b7d9980db",
+      "name": "Mark Approved",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "nNz9OqzxzYvSyx16",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/nNz9OqzxzYvSyx16"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "batch_id": "={{ $json.batch_id }}",
+            "subject": "={{ $json.subject }}",
+            "newsletter_html": "={{ $json.newsletter_html }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "batch_id",
+              "displayName": "batch_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "subject",
+              "displayName": "subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "newsletter_html",
+              "displayName": "newsletter_html",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        0
+      ],
+      "id": "6308383b-b3cb-42e7-813e-c119acd4e320",
+      "name": "Run Delivery Workflow"
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev=$('Render Publishable HTML').item.json;\nconst feedback=$json.data?.response || $json.data?.message || $json.data?.feedback || 'Reviewer rejected the draft without written feedback.';\nreturn [{json:{...prev,reviewer_feedback:feedback,revision_number:(prev.revision_number||1)+1}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        272
+      ],
+      "id": "9efcd07b-3c18-46a3-adfe-f09e7f36a920",
+      "name": "Prepare Revision"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.revision_number }}",
+              "rightValue": 3,
+              "operator": {
+                "type": "number",
+                "operation": "lte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        240,
+        272
+      ],
+      "id": "c034d6c9-8192-4e16-af4a-8797256ecfb6",
+      "name": "Revision Limit"
+    },
+    {
+      "parameters": {
+        "sendTo": "=faithhelen2@gmail.com",
+        "subject": "=Newsletter batch {{ $json.batch_id }} requires manual editing",
+        "message": "=The newsletter was rejected three times. Last feedback: {{ $json.reviewer_feedback }}. The workflow has stopped automatic revisions.",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        384
+      ],
+      "id": "1374a26e-1ffe-4917-8229-18e214ce4d3e",
+      "name": "Escalate Repeated Rejection",
+      "webhookId": "6ff2865d-aeb6-4340-8b2e-b1cf50034531",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "zonXFaqmv9hxA4iW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE newsletter_batches SET status='MANUAL_REVIEW', last_feedback='{{$json.reviewer_feedback.replace(/'/g,)}}' WHERE batch_id='{{$json.batch_id}}';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        720,
+        384
+      ],
+      "id": "c274ce5c-80d2-494b-b090-4352210a8035",
+      "name": "Mark Manual Review",
+      "credentials": {
+        "postgres": {
+          "id": "E0xe36BrN3SGPar3",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Batch Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Batch Articles": {
+      "main": [
+        [
+          {
+            "node": "Build Editorial Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Editorial Context": {
+      "main": [
+        [
+          {
+            "node": "Generate Newsletter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Editorial Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate Newsletter",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Editorial Fallback": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate Newsletter",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Newsletter Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Generate Newsletter",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Newsletter": {
+      "main": [
+        [
+          {
+            "node": "Render Publishable HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Publishable HTML": {
+      "main": [
+        [
+          {
+            "node": "Save Draft Version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Draft Version": {
+      "main": [
+        [
+          {
+            "node": "Request Editorial Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Editorial Approval": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Mark Approved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Revision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Approved": {
+      "main": [
+        [
+          {
+            "node": "Run Delivery Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Revision": {
+      "main": [
+        [
+          {
+            "node": "Revision Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revision Limit": {
+      "main": [
+        [
+          {
+            "node": "Generate Newsletter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate Repeated Rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate Repeated Rejection": {
+      "main": [
+        [
+          {
+            "node": "Mark Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "3f9356d3-f79b-4614-948c-ba8fb1531e20",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "61f2c53e67bede119b3842ab1cd176f8e591c527c1eb4a0ace9a82c538baa96a"
+  },
+  "nodeGroups": [],
+  "id": "mwtEbRoWIMzjC9L5",
+  "tags": []
+}
